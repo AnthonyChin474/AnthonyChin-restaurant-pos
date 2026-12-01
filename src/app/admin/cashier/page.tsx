@@ -9,11 +9,11 @@ import { isAdmin, isCashier } from "@/lib/auth";
 interface OrderItem {
   quantity: number;
   price: number;
+  customization: string | null;
   menu_items: {
     name: string;
   } | null;
 }
-
 interface Order {
   id: number;
   order_number: string | null;
@@ -73,13 +73,14 @@ function CashierContent() {
     total,
     status,
     created_at,
-    order_items (
-        quantity,
-        price,
-        menu_items (
-            name
-        )
+order_items (
+    quantity,
+    price,
+    customization,
+    menu_items (
+        name
     )
+)
 `,
       )
       .neq("status", "paid")
@@ -505,6 +506,17 @@ function CashierContent() {
                                   {" x "}
                                   {item.menu_items?.name || "Unknown item"}
                                 </p>
+                                {item.customization && (
+                                  <div className="mt-2 bg-orange-50 border border-orange-200 rounded-lg p-2">
+                                    <p className="text-xs font-bold text-orange-700 mb-1">
+                                      Customer Requests:
+                                    </p>
+
+                                    <p className="text-xs text-gray-800 whitespace-pre-line">
+                                      {item.customization}
+                                    </p>
+                                  </div>
+                                )}
 
                                 <p className="text-xs text-gray-500 mt-1">
                                   RM {Number(item.price).toFixed(2)}

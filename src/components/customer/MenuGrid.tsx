@@ -5,7 +5,7 @@ import MenuDetailModal from "./MenuDetailModal";
 
 type Config = { ingredients?: { name: string; enabled: boolean }[]; addons?: { name: string; price: number; enabled: boolean }[]; preferences?: { name: string; enabled: boolean }[]; setupStatus?: "suggested" | "confirmed" };
 interface MenuItem {
-    id: number; category_id: number; name: string; description: string; price: number;
+    id: number; category_id: number; name: string; description: string | null; price: number;
     image_url: string | null; available: boolean; is_popular?: boolean; menu_code?: string | null;
     customization_config?: Config | null;
 }

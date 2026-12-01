@@ -15,7 +15,7 @@ interface MenuItem {
     id: number;
     category_id: number;
     name: string;
-    description: string;
+    description: string | null;
     price: number;
     image_url: string | null;
     available: boolean;

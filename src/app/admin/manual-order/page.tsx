@@ -1,6 +1,6 @@
 
 "use client";
-
+import MenuDetailModal from "@/components/customer/MenuDetailModal";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -15,6 +15,12 @@ interface MenuItem {
     image_url: string | null;
     available: boolean;
     menu_code?: string | null;
+    customization_config?: {
+        ingredients?: { name: string; enabled: boolean }[];
+        addons?: { name: string; price: number; enabled: boolean }[];
+        preferences?: { name: string; enabled: boolean }[];
+        setupStatus?: "suggested" | "confirmed";
+    } | null;
 }
 
 interface Category {
@@ -59,6 +65,7 @@ function ManualOrderContent() {
     const [categories, setCategories] = useState<Category[]>([]);
     const [cart, setCart] = useState<CartItem[]>([]);
     const [selectedSet, setSelectedSet] = useState<MenuItem | null>(null);
+    const [selectedMenu, setSelectedMenu] = useState<MenuItem | null>(null);
     const [selectedRamen, setSelectedRamen] = useState<MenuItem | null>(null);
     const [selectedOcha, setSelectedOcha] = useState<"Hot" | "Cold">("Hot");
     const [orderType, setOrderType] = useState<"normal" | "grab">("normal");
@@ -87,7 +94,7 @@ function ManualOrderContent() {
                 supabase
                     .from("menu_items")
                     .select(
-                        "id, category_id, name, description, price, image_url, available, menu_code"
+                        "id, category_id, name, description, price, image_url, available, menu_code, customization_config"
                     )
                     .order("id"),
                 supabase.from("categories").select("id, name").order("id"),
@@ -203,26 +210,18 @@ function ManualOrderContent() {
             return;
         }
 
-        if (menu.category_id === 10) {
-            const supportsHotCold = /\(Hot\/Cold\)|\(Warm\/Cold\)/i.test(menu.name);
-            if (supportsHotCold) {
-                setSelectedDrink(menu);
-                setSelectedDrinkTemperature("Hot");
-                return;
-            }
-            const isColdOnly = /\(Cold\)/i.test(menu.name) ||
-                /Cola Cola|100 Plus/i.test(menu.name);
-            addCartItem(menu, isColdOnly ? "Temperature: Cold" : undefined);
-            return;
-        }
-
-        addCartItem(menu);
+        setSelectedMenu(menu);
     }
 
-    function addCartItem(menu: MenuItem, customization?: string) {
+    function addCartItem(
+        menu: MenuItem,
+        customization?: string | null,
+        finalPrice?: number
+    ) {
         if (!menu.available) return;
 
-        const cartKey = `${menu.id}-${customization || "standard"}`;
+        const itemPrice = finalPrice ?? Number(menu.price);
+        const cartKey = `${menu.id}-${customization || "standard"}-${itemPrice}`;
 
         setSuccessMessage("");
 
@@ -241,8 +240,9 @@ function ManualOrderContent() {
                 ...previous,
                 {
                     ...menu,
+                    price: itemPrice,
                     quantity: 1,
-                    customization,
+                    customization: customization || undefined,
                     cartKey,
                 },
             ];
@@ -413,6 +413,16 @@ function ManualOrderContent() {
 
     return (
         <div className="min-h-screen bg-slate-100 p-4 md:p-8">
+            {selectedMenu && (
+                <MenuDetailModal
+                    key={selectedMenu.id}
+                    menu={selectedMenu}
+                    onClose={() => setSelectedMenu(null)}
+                    onAdd={(menu, customization, finalPrice) => {
+                        addCartItem(menu, customization, finalPrice);
+                    }}
+                />
+            )}
             {selectedSet && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
                     <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
