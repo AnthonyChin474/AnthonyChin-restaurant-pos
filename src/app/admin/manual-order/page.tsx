@@ -61,6 +61,11 @@ function ManualOrderContent() {
     const [selectedSet, setSelectedSet] = useState<MenuItem | null>(null);
     const [selectedRamen, setSelectedRamen] = useState<MenuItem | null>(null);
     const [selectedOcha, setSelectedOcha] = useState<"Hot" | "Cold">("Hot");
+    const [orderType, setOrderType] = useState<"normal" | "grab">("normal");
+    const [menuGroup, setMenuGroup] = useState<"food" | "drinks">("food");
+    const [selectedDrink, setSelectedDrink] = useState<MenuItem | null>(null);
+    const [selectedDrinkTemperature, setSelectedDrinkTemperature] =
+        useState<"Hot" | "Cold">("Hot");
     const [tableId, setTableId] = useState(
         () => String(initialTableId)
     );
@@ -69,6 +74,7 @@ function ManualOrderContent() {
     );
 
     const [loading, setLoading] = useState(true);
+    const [cashierMode, setCashierMode] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState("");
     const [successMessage, setSuccessMessage] = useState("");
@@ -134,6 +140,7 @@ function ManualOrderContent() {
                 return;
             }
 
+            setCashierMode(isCashier(user.email));
             await loadData();
         }
 
@@ -163,12 +170,14 @@ function ManualOrderContent() {
     const isSpecialSet = (menu: MenuItem) =>
         /^Set [A-H]$/i.test(menu.name);
     const filteredMenus = useMemo(() => {
-        return menus.filter(
-            (menu) =>
-                selectedCategory === null ||
-                menu.category_id === selectedCategory
-        );
-    }, [menus, selectedCategory]);
+        return menus.filter((menu) => {
+            const isDrink = menu.category_id === 10;
+            const matchesGroup = menuGroup === "drinks" ? isDrink : !isDrink;
+            const matchesCategory =
+                selectedCategory === null || menu.category_id === selectedCategory;
+            return matchesGroup && matchesCategory;
+        });
+    }, [menus, menuGroup, selectedCategory]);
 
     const cartTotal = useMemo(
         () =>
@@ -191,6 +200,19 @@ function ManualOrderContent() {
             setSelectedSet(menu);
             setSelectedRamen(null);
             setSelectedOcha("Hot");
+            return;
+        }
+
+        if (menu.category_id === 10) {
+            const supportsHotCold = /\(Hot\/Cold\)|\(Warm\/Cold\)/i.test(menu.name);
+            if (supportsHotCold) {
+                setSelectedDrink(menu);
+                setSelectedDrinkTemperature("Hot");
+                return;
+            }
+            const isColdOnly = /\(Cold\)/i.test(menu.name) ||
+                /Cola Cola|100 Plus/i.test(menu.name);
+            addCartItem(menu, isColdOnly ? "Temperature: Cold" : undefined);
             return;
         }
 
@@ -227,6 +249,12 @@ function ManualOrderContent() {
         });
     }
 
+    function confirmDrink() {
+        if (!selectedDrink) return;
+        addCartItem(selectedDrink, `Temperature: ${selectedDrinkTemperature}`);
+        setSelectedDrink(null);
+    }
+
     function changeQuantity(cartKey: string, change: number) {
         setCart((previous) =>
             previous
@@ -261,50 +289,41 @@ function ManualOrderContent() {
 
     async function submitOrder() {
         if (submitting) return;
-
         if (cart.length === 0) {
             alert("Please add at least one menu item.");
             return;
         }
 
-        const selectedTableId = Number(tableId);
-
-        if (!TABLE_IDS.includes(selectedTableId)) {
+        const selectedTableId = orderType === "normal" ? Number(tableId) : null;
+        if (orderType === "normal" &&
+            (selectedTableId === null || !TABLE_IDS.includes(selectedTableId))) {
             alert("Please select a valid table.");
             return;
         }
 
         const unavailableItems = cart.filter((item) => !item.available);
-
         if (unavailableItems.length > 0) {
-            alert(
-                `These items are unavailable: ${unavailableItems
-                    .map((item) => item.name)
-                    .join(", ")}. Please remove them from the cart.`
-            );
+            alert(`These items are unavailable: ${unavailableItems.map((item) => item.name).join(", ")}. Please remove them from the cart.`);
             return;
         }
 
+        const destination = orderType === "grab" ? "Grab Takeaway" : `Table ${selectedTableId}`;
         const confirmed = window.confirm(
-            `Confirm manual order for Table ${selectedTableId}?\n\n` +
-            `Items: ${cartQuantity}\n` +
-            `Total: RM ${cartTotal.toFixed(2)}`
+            `Confirm ${destination} order?\n\nItems: ${cartQuantity}\nTotal: RM ${cartTotal.toFixed(2)}`
         );
-
         if (!confirmed) return;
 
         setSubmitting(true);
         setErrorMessage("");
         setSuccessMessage("");
-
         let sessionId: number | null = null;
         let createdNewSession = false;
         let createdOrderId: number | null = null;
 
         try {
-            // 1. Find the latest active session for the selected table.
-            const { data: existingSession, error: sessionLookupError } =
-                await supabase
+            // Only dine-in orders create or reuse a table session.
+            if (orderType === "normal" && selectedTableId !== null) {
+                const { data: existingSession, error: sessionLookupError } = await supabase
                     .from("table_sessions")
                     .select("id, table_id, status")
                     .eq("table_id", selectedTableId)
@@ -312,86 +331,50 @@ function ManualOrderContent() {
                     .order("id", { ascending: false })
                     .limit(1)
                     .maybeSingle();
+                if (sessionLookupError) throw new Error(`Unable to check table session: ${sessionLookupError.message}`);
 
-            if (sessionLookupError) {
-                throw new Error(
-                    `Unable to check table session: ${sessionLookupError.message}`
-                );
-            }
-
-            if (existingSession) {
-                sessionId = existingSession.id;
-            } else {
-                // 2. Create a session only when the staff submits the order.
-                const { data: newSession, error: createSessionError } =
-                    await supabase
+                if (existingSession) {
+                    sessionId = existingSession.id;
+                } else {
+                    const { data: newSession, error: createSessionError } = await supabase
                         .from("table_sessions")
-                        .insert({
-                            table_id: selectedTableId,
-                            status: "active",
-                        })
+                        .insert({ table_id: selectedTableId, status: "active" })
                         .select("id")
                         .single();
-
-                if (createSessionError || !newSession) {
-                    throw new Error(
-                        createSessionError?.message ||
-                        "Unable to create a table session."
-                    );
+                    if (createSessionError || !newSession) {
+                        throw new Error(createSessionError?.message || "Unable to create a table session.");
+                    }
+                    sessionId = newSession.id;
+                    createdNewSession = true;
                 }
-
-                sessionId = newSession.id;
-                createdNewSession = true;
             }
 
-            // 3. Generate the daily order number using Malaysia's date.
             const datePart = getMalaysiaDatePart();
+            const { data: todayOrders, error: numberLookupError } = await supabase
+                .from("orders")
+                .select("order_number")
+                .like("order_number", `${datePart}-%`);
+            if (numberLookupError) throw new Error(`Unable to generate order number: ${numberLookupError.message}`);
 
-            const { data: todayOrders, error: numberLookupError } =
-                await supabase
-                    .from("orders")
-                    .select("order_number")
-                    .like("order_number", `${datePart}-%`);
-
-            if (numberLookupError) {
-                throw new Error(
-                    `Unable to generate order number: ${numberLookupError.message}`
-                );
-            }
-
-            const runningNumber = String(
-                (todayOrders?.length || 0) + 1
-            ).padStart(3, "0");
-
+            const runningNumber = String((todayOrders?.length || 0) + 1).padStart(3, "0");
             const orderNumber = `${datePart}-${runningNumber}`;
-
-            // 4. Create a pending order for the kitchen.
-            const orderTotal = cart.reduce(
-                (sum, item) => sum + Number(item.price) * item.quantity,
-                0
-            );
+            const orderTotal = cart.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0);
 
             const { data: newOrder, error: orderError } = await supabase
                 .from("orders")
                 .insert({
                     table_id: selectedTableId,
                     session_id: sessionId,
+                    order_type: orderType,
                     total: orderTotal,
                     status: "pending",
                     order_number: orderNumber,
                 })
                 .select("id")
                 .single();
-
-            if (orderError || !newOrder) {
-                throw new Error(
-                    orderError?.message || "Unable to create the order."
-                );
-            }
-
+            if (orderError || !newOrder) throw new Error(orderError?.message || "Unable to create the order.");
             createdOrderId = newOrder.id;
 
-            // 5. Save the items with their order-time prices.
             const orderItems = cart.map((item) => ({
                 order_id: newOrder.id,
                 menu_item_id: item.id,
@@ -399,67 +382,29 @@ function ManualOrderContent() {
                 price: Number(item.price),
                 customization: item.customization || null,
             }));
-
-            const { error: itemsError } = await supabase
-                .from("order_items")
-                .insert(orderItems);
-
+            const { error: itemsError } = await supabase.from("order_items").insert(orderItems);
             if (itemsError) {
-                // Avoid leaving a partial order if saving its items fails.
-                const { error: deleteOrderError } = await supabase
-                    .from("orders")
-                    .delete()
-                    .eq("id", newOrder.id);
-
-                if (deleteOrderError) {
-                    console.error("PARTIAL ORDER CLEANUP ERROR:", deleteOrderError);
-                } else {
-                    createdOrderId = null;
-                }
-
-                throw new Error(
-                    `Unable to save order items: ${itemsError.message}`
-                );
+                const { error: deleteOrderError } = await supabase.from("orders").delete().eq("id", newOrder.id);
+                if (deleteOrderError) console.error("PARTIAL ORDER CLEANUP ERROR:", deleteOrderError);
+                else createdOrderId = null;
+                throw new Error(`Unable to save order items: ${itemsError.message}`);
             }
 
             setCart([]);
-            setSuccessMessage(
-                `Order ${orderNumber} submitted successfully for Table ${selectedTableId}.`
-            );
-
+            setSuccessMessage(`Order ${orderNumber} submitted successfully for ${destination}.`);
             alert(
-                `Order placed successfully!\n\n` +
-                `Order: ${orderNumber}\n` +
-                `Table: ${selectedTableId}\n` +
-                `Total: RM ${orderTotal.toFixed(2)}\n\n` +
-                `The order is now pending in the kitchen.`
+                `Order placed successfully!\n\nOrder: ${orderNumber}\n${orderType === "grab" ? "Type: Grab Takeaway" : `Table: ${selectedTableId}`}\nTotal: RM ${orderTotal.toFixed(2)}\n\nThe order is now pending in the kitchen.`
             );
         } catch (error) {
             console.error("MANUAL ORDER SUBMISSION ERROR:", error);
-
-            const message =
-                error instanceof Error
-                    ? error.message
-                    : "Unable to submit the order. Please try again.";
-
-            setErrorMessage(message);
-
-            // If this submission created a new session but did not leave
-            // a successfully saved order, try to close that empty session.
-            if (
-                createdNewSession &&
-                sessionId !== null &&
-                createdOrderId === null
-            ) {
+            setErrorMessage(error instanceof Error ? error.message : "Unable to submit the order. Please try again.");
+            if (createdNewSession && sessionId !== null && createdOrderId === null) {
                 const { error: closeError } = await supabase
                     .from("table_sessions")
                     .update({ status: "closed" })
                     .eq("id", sessionId)
                     .eq("status", "active");
-
-                if (closeError) {
-                    console.error("EMPTY SESSION CLEANUP ERROR:", closeError);
-                }
+                if (closeError) console.error("EMPTY SESSION CLEANUP ERROR:", closeError);
             }
         } finally {
             setSubmitting(false);
@@ -548,6 +493,27 @@ function ManualOrderContent() {
                     </div>
                 </div>
             )}
+            {selectedDrink && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                    <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+                        <h2 className="text-2xl font-bold text-slate-900">{selectedDrink.name}</h2>
+                        <p className="mt-1 font-bold text-green-700">RM {Number(selectedDrink.price).toFixed(2)}</p>
+                        <h3 className="mb-3 mt-6 font-bold text-slate-900">Select Temperature</h3>
+                        <div className="grid grid-cols-2 gap-3">
+                            {(["Hot", "Cold"] as const).map((temperature) => (
+                                <button key={temperature} type="button" onClick={() => setSelectedDrinkTemperature(temperature)}
+                                    className={`rounded-lg border p-3 font-bold ${selectedDrinkTemperature === temperature ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-200 text-slate-800"}`}>
+                                    {temperature}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="mt-6 flex gap-3">
+                            <button type="button" onClick={() => setSelectedDrink(null)} className="flex-1 rounded-lg border border-gray-300 px-4 py-3 font-semibold text-slate-800">Cancel</button>
+                            <button type="button" onClick={confirmDrink} className="flex-1 rounded-lg bg-blue-600 px-4 py-3 font-bold text-white">Add to Order</button>
+                        </div>
+                    </div>
+                </div>
+            )}
             <div className="mx-auto max-w-7xl">
                 {/* Header */}
                 <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
@@ -560,15 +526,27 @@ function ManualOrderContent() {
                         </p>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={() => router.push("/admin/floor")}
-                        className="rounded-lg bg-slate-800 px-4 py-3 font-semibold text-white hover:bg-slate-700"
-                    >
-                        ← Table Management
-                    </button>
                 </div>
 
+
+                {/* Order type */}
+                <div className="mb-5 rounded-xl bg-white p-4 shadow-sm">
+                    <p className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">Order Type</p>
+                    <div className="grid grid-cols-2 gap-3">
+                        <button type="button" onClick={() => setOrderType("normal")}
+                            className={`rounded-lg px-4 py-3 font-bold ${orderType === "normal" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-800"}`}>Normal Order</button>
+                        <button type="button" onClick={() => setOrderType("grab")}
+                            className={`rounded-lg px-4 py-3 font-bold ${orderType === "grab" ? "bg-green-600 text-white" : "bg-slate-100 text-slate-800"}`}>Grab Order</button>
+                    </div>
+                </div>
+
+                {/* Food / Drinks */}
+                <div className="mb-3 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => { setMenuGroup("food"); setSelectedCategory(null); }}
+                        className={`rounded-lg px-5 py-3 font-bold ${menuGroup === "food" ? "bg-slate-900 text-white" : "bg-white text-slate-800 shadow-sm"}`}>Food</button>
+                    <button type="button" onClick={() => { setMenuGroup("drinks"); setSelectedCategory(null); }}
+                        className={`rounded-lg px-5 py-3 font-bold ${menuGroup === "drinks" ? "bg-slate-900 text-white" : "bg-white text-slate-800 shadow-sm"}`}>Drinks</button>
+                </div>
 
                 {/* Category filters */}
                 <div className="mb-6 flex flex-wrap gap-2">
@@ -583,19 +561,14 @@ function ManualOrderContent() {
                         All Items
                     </button>
 
-                    {categories.map((category) => (
-                        <button
-                            type="button"
-                            key={category.id}
-                            onClick={() => setSelectedCategory(category.id)}
-                            className={`rounded-lg px-4 py-2 font-semibold ${selectedCategory === category.id
-                                ? "bg-blue-600 text-white"
-                                : "bg-white text-slate-800 shadow-sm"
-                                }`}
-                        >
-                            {category.name}
-                        </button>
-                    ))}
+                    {categories
+                        .filter((category) => menuGroup === "drinks" ? category.id === 10 : category.id !== 10)
+                        .map((category) => (
+                            <button type="button" key={category.id} onClick={() => setSelectedCategory(category.id)}
+                                className={`rounded-lg px-4 py-2 font-semibold ${selectedCategory === category.id ? "bg-blue-600 text-white" : "bg-white text-slate-800 shadow-sm"}`}>
+                                {category.name}
+                            </button>
+                        ))}
                 </div>
 
                 {/* Status messages */}
@@ -703,12 +676,10 @@ function ManualOrderContent() {
                                 {cartQuantity} item(s)
                             </span>
                         </div>
-                        <div className="mb-4 rounded-lg bg-blue-50 p-3">
-                            <p className="text-sm font-medium text-blue-700">
-                                ORDERING FOR
-                            </p>
-                            <p className="text-2xl font-bold text-blue-900">
-                                Table {tableId}
+                        <div className={`mb-4 rounded-lg p-3 ${orderType === "grab" ? "bg-green-50" : "bg-blue-50"}`}>
+                            <p className={`text-sm font-medium ${orderType === "grab" ? "text-green-700" : "text-blue-700"}`}>ORDERING FOR</p>
+                            <p className={`text-2xl font-bold ${orderType === "grab" ? "text-green-900" : "text-blue-900"}`}>
+                                {orderType === "grab" ? "Grab Takeaway" : `Table ${tableId}`}
                             </p>
                         </div>
 

@@ -94,14 +94,7 @@ export default function HistoryPage() {
     }
 
 
-    async function logout() {
-
-        await supabase.auth.signOut();
-
-        router.push("/login");
-    }
-
-    useEffect(() => {
+useEffect(() => {
 
         async function checkAccess() {
 
@@ -141,19 +134,10 @@ export default function HistoryPage() {
 
     return (
         <div className="min-h-screen bg-slate-100 p-8">
-            <div className="flex justify-between items-center mb-6">
-
+            <div className="mb-6">
                 <h1 className="text-4xl font-bold">
                     Order History
                 </h1>
-
-                <button
-                    onClick={logout}
-                    className="bg-red-600 text-white px-4 py-2 rounded-lg"
-                >
-                    Logout
-                </button>
-
             </div>
 
             <div className="mb-6">

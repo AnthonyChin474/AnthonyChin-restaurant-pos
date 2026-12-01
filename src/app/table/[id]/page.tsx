@@ -22,6 +22,12 @@ interface MenuItem {
     quantity?: number;
     menu_code?: string | null;
     customization?: string | null;
+    customization_config?: {
+        ingredients?: { name: string; enabled: boolean }[];
+        addons?: { name: string; price: number; enabled: boolean }[];
+        preferences?: { name: string; enabled: boolean }[];
+        setupStatus?: "suggested" | "confirmed";
+    } | null;
     cartKey?: string;
 }
 
@@ -340,8 +346,9 @@ export default function CustomerMenuPage() {
         return /^Set [A-H]$/i.test(menu.name.trim());
     }
 
-    function addCartItem(menu: MenuItem, customization: string | null = null) {
-        const cartKey = `${menu.id}-${customization || "standard"}`;
+    function addCartItem(menu: MenuItem, customization: string | null = null, finalPrice?: number) {
+        const itemPrice = finalPrice === undefined ? Number(menu.price) : Number(finalPrice);
+        const cartKey = `${menu.id}-${customization || "standard"}-${itemPrice.toFixed(2)}`;
 
         setCart((previousCart) => {
             const existing = previousCart.find(
@@ -363,6 +370,7 @@ export default function CustomerMenuPage() {
                 ...previousCart,
                 {
                     ...menu,
+                    price: itemPrice,
                     quantity: 1,
                     customization,
                     cartKey,
@@ -378,7 +386,7 @@ export default function CustomerMenuPage() {
         }, 1500);
     }
 
-    function addToCart(menu: MenuItem) {
+    function addToCart(menu: MenuItem, customization: string | null = null, finalPrice?: number) {
         if (isSpecialSet(menu)) {
             if (!isSpecialSetDay) {
                 alert("Special Ramen Set is only available from Tuesday to Friday.");
@@ -399,7 +407,7 @@ export default function CustomerMenuPage() {
 
         if (!menu.available) return;
 
-        addCartItem(menu);
+        addCartItem(menu, customization, finalPrice);
     }
 
     function confirmSpecialSet() {

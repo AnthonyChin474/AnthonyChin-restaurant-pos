@@ -17,8 +17,9 @@ interface OrderItem {
 interface Order {
   id: number;
   order_number: string | null;
-  table_id: number;
-  session_id: number;
+  table_id: number | null;
+  session_id: number | null;
+  order_type: string;
   total: number;
   status: string;
   created_at: string;
@@ -27,8 +28,9 @@ interface Order {
 
 interface SessionSummary {
   session_id: number;
-  table_id: number;
+  table_id: number | null;
   total: number;
+  isGrab: boolean;
   orders: Order[];
 }
 
@@ -67,6 +69,7 @@ function CashierContent() {
     order_number,
     table_id,
     session_id,
+    order_type,
     total,
     status,
     created_at,
@@ -94,19 +97,23 @@ function CashierContent() {
 
     (data || []).forEach((rawOrder) => {
       const order = rawOrder as unknown as Order;
+      const isGrab = order.order_type === "grab";
 
-      if (!grouped[order.session_id]) {
-        grouped[order.session_id] = {
-          session_id: order.session_id,
+      // Each Grab order is handled separately because it has no table session.
+      const groupId = isGrab ? -order.id : Number(order.session_id);
+
+      if (!grouped[groupId]) {
+        grouped[groupId] = {
+          session_id: groupId,
           table_id: order.table_id,
           total: 0,
+          isGrab,
           orders: [],
         };
       }
 
-      grouped[order.session_id].total += Number(order.total);
-
-      grouped[order.session_id].orders.push(order);
+      grouped[groupId].total += Number(order.total);
+      grouped[groupId].orders.push(order);
     });
 
     const allSessions = Object.values(grouped);
@@ -166,7 +173,7 @@ function CashierContent() {
 
   async function markSessionPaid(
     sessionId: number,
-    tableId: number
+    tableId: number | null
   ) {
 
     if (!paymentMethod[sessionId]) {
@@ -203,30 +210,32 @@ function CashierContent() {
       - discountRM;
 
     const confirmed = window.confirm(
-      `Pay RM ${finalTotal.toFixed(2)} for Table ${tableId}?`
+      session.isGrab
+        ? `Pay RM ${finalTotal.toFixed(2)} for Grab Takeaway?`
+        : `Pay RM ${finalTotal.toFixed(2)} for Table ${tableId}?`
     );
 
     if (!confirmed) {
       return;
     }
-    const { error } = await supabase
+    let paymentQuery = supabase
       .from("orders")
       .update({
         status: "paid",
-
         discount_percent: discountP,
-
         discount_amount: discountRM,
-
         final_total: finalTotal,
-
         payment_method:
           paymentMethod[sessionId] === "Card"
             ? cardType[sessionId]
             : paymentMethod[sessionId] || null,
-      })
-      .eq("session_id", sessionId)
-      .neq("status", "paid");
+      });
+
+    paymentQuery = session.isGrab
+      ? paymentQuery.in("id", session.orders.map((order) => order.id))
+      : paymentQuery.eq("session_id", sessionId);
+
+    const { error } = await paymentQuery.neq("status", "paid");
 
     if (error) {
       console.log("PAYMENT ERROR:", error);
@@ -234,14 +243,20 @@ function CashierContent() {
       return;
     }
 
-    const sessionClosed = await closeSession(sessionId);
+    if (!session.isGrab) {
+      const sessionClosed = await closeSession(sessionId);
 
-    if (!sessionClosed) {
-      await loadOrders();
-      return;
+      if (!sessionClosed) {
+        await loadOrders();
+        return;
+      }
     }
 
-    alert(`Table ${tableId} paid successfully.`);
+    alert(
+      session.isGrab
+        ? "Grab Takeaway paid successfully."
+        : `Table ${tableId} paid successfully.`
+    );
 
     await loadOrders();
   }
@@ -354,7 +369,7 @@ function CashierContent() {
           <p className="text-gray-500 mt-1">
             {selectedTableId
               ? "Review orders and process payment for this table"
-              : "Active tables waiting for payment"}
+              : "Active orders waiting for payment"}
           </p>
         </div>
 
@@ -362,19 +377,12 @@ function CashierContent() {
         <div className="flex flex-wrap items-center gap-3">
 
           <div className="rounded-lg bg-white px-4 py-3 shadow">
-            <p className="text-sm text-gray-500">Active Tables</p>
+            <p className="text-sm text-gray-500">Active Orders</p>
             <p className="text-2xl font-bold text-black">
               {sessions.length}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => router.push("/admin/floor")}
-            className="rounded-lg bg-slate-700 px-4 py-3 font-semibold text-white hover:bg-slate-800"
-          >
-            ← Back to Table Management
-          </button>
         </div>
 
       </div>
@@ -387,7 +395,7 @@ function CashierContent() {
       {sessions.length === 0 && (
         <div className="bg-white rounded-xl shadow p-10 text-center">
           <h2 className="text-2xl font-bold text-gray-700">
-            No tables waiting for payment
+            No orders waiting for payment
           </h2>
 
           <p className="text-gray-500 mt-2">
@@ -413,9 +421,19 @@ function CashierContent() {
             <div className="bg-slate-800 text-white p-5">
               <div className="flex justify-between items-center">
                 <div>
-                  <p className="text-sm text-slate-300">Table</p>
-
-                  <h2 className="text-3xl font-bold">{session.table_id}</h2>
+                  {session.isGrab ? (
+                    <>
+                      <p className="text-sm text-orange-200">Order Type</p>
+                      <h2 className="text-2xl font-bold text-orange-300">
+                        GRAB TAKEAWAY
+                      </h2>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm text-slate-300">Table</p>
+                      <h2 className="text-3xl font-bold">{session.table_id}</h2>
+                    </>
+                  )}
                 </div>
 
                 <div className="text-right">
@@ -527,7 +545,7 @@ function CashierContent() {
               <div className="border-t-2 border-slate-300 pt-4 mt-2">
                 <div>
                   <div>
-                    <p className="text-sm text-gray-500">Table Total</p>
+                    <p className="text-sm text-gray-500">{session.isGrab ? "Grab Total" : "Table Total"}</p>
 
                     <p className="text-3xl font-bold text-green-600">
                       RM{" "}
@@ -580,48 +598,49 @@ function CashierContent() {
                       />
                     </div>
 
-                    <div className="mt-3">
+                    {!session.isGrab && (
+                      <div className="mt-3">
 
-                      <label className="text-sm font-medium">
-                        Move Table
-                      </label>
+                        <label className="text-sm font-medium">
+                          Move Table
+                        </label>
 
-                      <select
-                        value={moveTable[session.session_id] || ""}
-                        onChange={(e) =>
-                          setMoveTable({
-                            ...moveTable,
-                            [session.session_id]:
-                              Number(e.target.value),
-                          })
-                        }
-                        className="border p-2 rounded w-full mt-1"
-                      >
-                        <option value="">
-                          Select New Table
-                        </option>
+                        <select
+                          value={moveTable[session.session_id] || ""}
+                          onChange={(e) =>
+                            setMoveTable({
+                              ...moveTable,
+                              [session.session_id]:
+                                Number(e.target.value),
+                            })
+                          }
+                          className="border p-2 rounded w-full mt-1"
+                        >
+                          <option value="">
+                            Select New Table
+                          </option>
 
-                        {Array.from(
-                          { length: 10 },
-                          (_, i) => (
-                            <option
-                              key={i + 1}
-                              value={i + 1}
-                            >
-                              Table {i + 1}
-                            </option>
-                          )
-                        )}
-                      </select>
+                          {Array.from(
+                            { length: 10 },
+                            (_, i) => (
+                              <option
+                                key={i + 1}
+                                value={i + 1}
+                              >
+                                Table {i + 1}
+                              </option>
+                            )
+                          )}
+                        </select>
 
-                      <button
-                        onClick={() =>
-                          changeTable(
-                            session.session_id,
-                            session.table_id
-                          )
-                        }
-                        className="
+                        <button
+                          onClick={() =>
+                            changeTable(
+                              session.session_id,
+                              session.table_id!
+                            )
+                          }
+                          className="
       bg-blue-600
       hover:bg-blue-700
       text-white
@@ -631,11 +650,12 @@ function CashierContent() {
       mt-2
       w-full
     "
-                      >
-                        Move Table
-                      </button>
+                        >
+                          Move Table
+                        </button>
 
-                    </div>
+                      </div>
+                    )}
 
                     <div className="mt-3">
                       <label className="text-sm font-medium">
@@ -885,7 +905,7 @@ function CashierContent() {
                                     transition
                                 "
                 >
-                  Pay Table RM{" "}
+                  {session.isGrab ? "Pay Grab RM " : "Pay Table RM "}
                   {(
                     session.total
                     -
