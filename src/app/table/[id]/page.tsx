@@ -15,7 +15,7 @@ interface MenuItem {
     id: number;
     category_id: number;
     name: string;
-    description: string;
+    description: string | null;
     price: number;
     image_url: string | null;
     available: boolean;
@@ -492,7 +492,7 @@ export default function CustomerMenuPage() {
 
         const matchSearch =
             menu.name.toLowerCase().includes(keyword) ||
-            menu.description.toLowerCase().includes(keyword) ||
+            (menu.description ?? "").toLowerCase().includes(keyword) ||
             (menu.menu_code || "")
                 .toLowerCase()
                 .includes(keyword);
